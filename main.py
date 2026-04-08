@@ -262,10 +262,50 @@ class AntColonyOptimizer:
     ) -> None:
         fig, ax = plt.subplots(figsize=(14, 9))
 
+        # Warstwa feromonów: rysujemy nieskierowane krawędzie (i < j)
+        # z kolorem i grubością zależną od poziomu feromonu.
+        pher = self.pheromone.copy()
+        upper_idx = np.triu_indices(self.n, k=1)
+        edge_vals = pher[upper_idx]
+
+        positive_vals = edge_vals[edge_vals > 0]
+        if positive_vals.size > 0:
+            pmin = float(positive_vals.min())
+            pmax = float(positive_vals.max())
+
+            # Unikamy dzielenia przez zero, gdy wszystkie wartości są identyczne.
+            denom = (pmax - pmin) if pmax > pmin else 1.0
+            cmap = plt.cm.viridis
+
+            for i, j in zip(*upper_idx):
+                p = float(pher[i, j])
+                if p <= 0:
+                    continue
+
+                norm = (p - pmin) / denom
+                color = cmap(norm)
+                lw = 0.5 + 3.0 * norm  # zakres grubości linii
+
+                x1, y1 = self.points[i]
+                x2, y2 = self.points[j]
+                ax.plot(
+                    [x1, x2],
+                    [y1, y2],
+                    color=color,
+                    linewidth=lw,
+                    alpha=0.25,
+                    zorder=1,
+                )
+
+            sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(vmin=pmin, vmax=pmax))
+            sm.set_array([])
+            cbar = fig.colorbar(sm, ax=ax, fraction=0.03, pad=0.02)
+            cbar.set_label("Poziom feromonu", fontsize=10)
+
         for route in all_routes:
             xs = [self.points[i][0] for i in route] + [self.points[route[0]][0]]
             ys = [self.points[i][1] for i in route] + [self.points[route[0]][1]]
-            ax.plot(xs, ys, linestyle="--", color="gray", alpha=0.12, linewidth=0.8)
+            ax.plot(xs, ys, linestyle="--", color="gray", alpha=0.12, linewidth=0.8, zorder=2)
 
         cycle = best_route + [best_route[0]]
         for i in range(len(cycle) - 1):
@@ -280,16 +320,17 @@ class AntColonyOptimizer:
                     arrowstyle="-|>", color="royalblue", lw=2.0,
                     shrinkA=8, shrinkB=8,
                 ),
+                zorder=4,
             )
 
         xs_all = [p[0] for p in self.points]
         ys_all = [p[1] for p in self.points]
-        ax.scatter(xs_all, ys_all, color="orange", edgecolor="black", s=80, zorder=3)
+        ax.scatter(xs_all, ys_all, color="orange", edgecolor="black", s=80, zorder=5)
 
         ax.plot(
             self.points[best_route[0]][0],
             self.points[best_route[0]][1],
-            marker="s", color="red", markersize=12, zorder=4,
+            marker="s", color="red", markersize=12, zorder=6,
         )
 
         visit_order = {city: step + 1 for step, city in enumerate(best_route)}
@@ -301,7 +342,7 @@ class AntColonyOptimizer:
                 fontsize=8, fontweight="bold", ha="center", va="bottom",
                 bbox=dict(facecolor="white", edgecolor="gray", alpha=0.85,
                           boxstyle="round,pad=0.3"),
-                zorder=5,
+                zorder=7,
             )
 
         arrow_handle = mlines.Line2D(
@@ -320,6 +361,7 @@ class AntColonyOptimizer:
         ax.grid(True, linestyle=":", alpha=0.5)
         plt.tight_layout()
         plt.show()
+
 
 
 # ---------------------------------------------------------------------------
