@@ -74,6 +74,10 @@ class AntColonyOptimizer:
         iterations: int = 50,
         pheromone_min: float = 0.01,
         pheromone_max: float = 100.0,
+        candidate_count: int | None = None,
+        local_search_ants: int | None = None,
+        local_search_interval: int | None = None,
+        two_opt_passes: int | None = None,
         rng_seed: int | None = None,
     ):
         self.points = points
@@ -89,6 +93,17 @@ class AntColonyOptimizer:
         self.pheromone_min = pheromone_min
         self.pheromone_max = pheromone_max
         self.iterations = iterations
+        self.candidate_count = candidate_count or min(20 if self.n >= 400 else 25, max(10, self.n // 20))
+        if local_search_ants is None:
+            if self.n >= 400:
+                default_local_search = max(1, min(self.ants, self.ants // 6))
+            else:
+                default_local_search = max(1, min(self.ants, self.ants // 3))
+            self.local_search_ants = default_local_search
+        else:
+            self.local_search_ants = local_search_ants
+        self.local_search_interval = local_search_interval or (2 if self.n >= 400 else 1)
+        self.two_opt_passes = two_opt_passes or (2 if self.n >= 400 else 3 if self.n >= 200 else 10)
 
         if rng_seed is not None:
             random.seed(rng_seed)
@@ -96,9 +111,13 @@ class AntColonyOptimizer:
 
         # Inicjalizacja feromonów wzmocniona rozwiązaniem zachłannym
         greedy_route, greedy_dist = greedy_tsp(self.dist_matrix)
-        self.greedy_route = greedy_route
-        self.greedy_dist = greedy_dist
-        init_pheromone = self.q / greedy_dist
+        improved_greedy_route = self.apply_2_opt(
+            greedy_route, max_passes=max(5, self.two_opt_passes)
+        )
+        improved_greedy_dist = self.route_dist(improved_greedy_route)
+        self.greedy_route = improved_greedy_route
+        self.greedy_dist = improved_greedy_dist
+        init_pheromone = self.q / improved_greedy_dist
         self.pheromone = np.full((self.n, self.n), init_pheromone)
         np.fill_diagonal(self.pheromone, 0.0)
 
@@ -106,8 +125,12 @@ class AntColonyOptimizer:
         with np.errstate(divide="ignore"):
             self.eta = np.where(self.dist_matrix > 0, 1.0 / self.dist_matrix, 0.0)
 
-        self.best_route: list[int] = greedy_route
-        self.best_dist: float = greedy_dist
+        self.nearest_neighbors = np.argsort(
+            self.dist_matrix, axis=1
+        )[:, 1 : self.candidate_count + 1]
+
+        self.best_route: list[int] = improved_greedy_route
+        self.best_dist: float = improved_greedy_dist
 
     # ------------------------------------------------------------------
     # Budowanie trasy przez mrówkę
@@ -119,21 +142,27 @@ class AntColonyOptimizer:
         route = [start]
 
         # POPRAWKA inicjalizujemy pełną listę i usuwamy z niej wylosowany start
-        unvisited = list(range(self.n))
+        unvisited = set(range(self.n))
         unvisited.remove(start)
 
         current = start
         while unvisited:
-            tau = self.pheromone[current][unvisited] ** self.alpha
-            eta = self.eta[current][unvisited] ** self.beta
+            candidates = [
+                int(city) for city in self.nearest_neighbors[current] if int(city) in unvisited
+            ]
+            if not candidates:
+                candidates = list(unvisited)
+
+            tau = self.pheromone[current][candidates] ** self.alpha
+            eta = self.eta[current][candidates] ** self.beta
             weights = tau * eta
             total = weights.sum()
 
             if total == 0:
-                next_city = random.choice(unvisited)
+                next_city = random.choice(candidates)
             else:
                 probs = weights / total
-                next_city = np.random.choice(unvisited, p=probs)
+                next_city = int(np.random.choice(candidates, p=probs))
 
             route.append(next_city)
             unvisited.remove(next_city)
@@ -145,13 +174,13 @@ class AntColonyOptimizer:
     # Lokalna optymalizacja 2-opt
     # ------------------------------------------------------------------
 
-    def apply_2_opt(self, route: list[int], max_passes: int = 10) -> list[int]:
+    def apply_2_opt(self, route: list[int], max_passes: int | None = None) -> list[int]:
         """
         pełna implementacja 2-opt: sprawdza WSZYSTKIE pary (i, j) w każdej
         iteracji i akceptuje najlepszą zamianę (strategia best improvement).
         """
+        max_passes = self.two_opt_passes if max_passes is None else max_passes
         best = route[:]
-        best_dist = self.route_dist(best)
 
         for _ in range(max_passes):
             improved = False
@@ -173,11 +202,27 @@ class AntColonyOptimizer:
 
             if improved:
                 best[best_i: best_j + 1] = best[best_i: best_j + 1][::-1]
-                best_dist -= best_delta
             else:
                 break
 
         return best
+
+    def maybe_apply_local_search(
+        self, iteration: int, all_routes: list[list[int]], all_dists: list[float]
+    ) -> None:
+        if self.local_search_ants <= 0:
+            return
+        if iteration % self.local_search_interval != 0:
+            return
+
+        top_k = min(self.local_search_ants, len(all_routes))
+        best_indices = np.argsort(all_dists)[:top_k]
+
+        for idx in best_indices:
+            improved_route = self.apply_2_opt(all_routes[idx])
+            improved_dist = self.route_dist(improved_route)
+            all_routes[idx] = improved_route
+            all_dists[idx] = improved_dist
 
     # ------------------------------------------------------------------
     # obliczanie długości trasy
@@ -224,12 +269,14 @@ class AntColonyOptimizer:
 
             for _ in range(self.ants):
                 route = self.build_route()
-                route = self.apply_2_opt(route)
                 dist = self.route_dist(route)
 
                 all_routes.append(route)
                 all_dists.append(dist)
 
+            self.maybe_apply_local_search(iteration, all_routes, all_dists)
+
+            for route, dist in zip(all_routes, all_dists):
                 if dist < self.best_dist:
                     self.best_dist = dist
                     self.best_route = route[:]
@@ -400,7 +447,7 @@ if __name__ == "__main__":
         ants=num_ants,
         iterations=num_iters,
     )
-    best_route, best_dist = aco.run()
+    best_route, best_dist = aco.run(show_plots=False)
 
     improvement = (g_dist - best_dist) / g_dist * 100
 
